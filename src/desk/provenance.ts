@@ -1,10 +1,12 @@
 import { MAX_PACKETS } from '../bundle/archive.js';
 import { decodeMatch } from '../bundle/match.js';
+import { decodeCorrespondence, isCorrespondence } from '../bundle/link.js';
 import { digest, int, key, MatchError } from '../bundle/wire.js';
 import { parseLeague } from '../competition/register.js';
 import { audit, type LedgerReport } from './ledger.js';
 
 interface MatchCopy {
+  kind:'bundle'|'correspondence';
   fixture:string;
   recorder:string;
   serial:number;
@@ -18,13 +20,24 @@ export function manifest(catalogue:unknown, files:Buffer[]): { catalogueFingerpr
   const league=parseLeague(catalogue);
   const packets=new Map<string,MatchCopy>();
   for (const data of files) {
+    if (isCorrespondence(data)) {
+      const source=decodeCorrespondence(data);
+      const entry=packets.get(source.fingerprint);
+      if (entry) {
+        entry.appearances+=1;
+      } else {
+        packets.set(source.fingerprint,{kind:'correspondence',fixture:source.match,recorder:source.primary,
+          serial:0,checksum:source.fingerprint,bytes:data.length,appearances:1});
+      }
+      continue;
+    }
     const source=decodeMatch(data);
     const entry=packets.get(source.fingerprint);
     if (entry) {
       entry.appearances+=1;
     } else {
-      packets.set(source.fingerprint,{fixture:source.match,recorder:source.recorder,serial:source.serial,
-        checksum:source.fingerprint,bytes:data.length,appearances:1});
+      packets.set(source.fingerprint,{kind:'bundle',fixture:source.match,recorder:source.recorder,
+        serial:source.serial,checksum:source.fingerprint,bytes:data.length,appearances:1});
     }
   }
   return {catalogueFingerprint:digest(JSON.stringify(league)).toString('hex'),
@@ -38,12 +51,14 @@ export function groupEvidence(report:LedgerReport, groupValue:string) {
     throw new MatchError('not-found',`group ${group} does not occur in the league`);
   }
   const rows=report.standings.filter(row=>row.group===group);
-  const selected=new Set([...coverage.ongoing,...coverage.final]);
+  const selected=new Set([...coverage.ongoing,...coverage.final,...coverage.review]);
   const matches=report.matches.filter(row=>selected.has(row.fixture)).map(match=>({
     fixture:match.fixture,phase:match.phase,recordedBy:match.device,serial:match.serial,
     checksum:match.fingerprint,score:match.score,
+    reconciliation:match.reconciliation,
     scoringEvents:match.events.filter(event=>event.action.kind==='goal').map(event=>({
       sequence:event.action.sequence,second:event.action.second,credited:event.awarded,score:event.score,
+      sources:(event.provenance ?? []).map(ref=>`${ref.device}#${ref.serial}:${ref.sequence}`),
     })),
   }));
   return {group,source:report.fingerprint,rows,coverage,matches};
@@ -88,4 +103,31 @@ export function checkReport(report:unknown,catalogue:unknown,packets:Buffer[]) {
   const expected=audit(catalogue,packets);
   const first=firstDifference(expected,report,'report');
   return { matches:first===null,firstDifference:first,expectedFingerprint:expected.fingerprint };
+}
+
+export function reconciliationReview(report:LedgerReport,fixtureValue:string) {
+  const fixture=key(fixtureValue,'fixture');
+  const match=report.matches.find(row=>row.fixture===fixture);
+  if (!match) {
+    throw new MatchError('not-found',`match ${fixture} has no admitted evidence`);
+  }
+  return {
+    fixture,
+    source:report.fingerprint,
+    phase:match.phase,
+    status:match.reconciliation.status,
+    score:match.score,
+    pointsConfirmed:match.phase==='finished' && match.reconciliation.status!=='review',
+    devices:match.reconciliation.devices,
+    correspondence:match.reconciliation.correspondence,
+    primaryOnlyGoals:match.reconciliation.primaryOnlyGoals,
+    backupOnlyGoals:match.reconciliation.backupOnlyGoals,
+    pending:match.reconciliation.pending,
+    goals:match.events.filter(event=>event.action.kind==='goal').map(event=>({
+      sequence:event.action.sequence,
+      second:event.action.second,
+      credited:event.awarded,
+      sources:event.provenance ?? [],
+    })),
+  };
 }

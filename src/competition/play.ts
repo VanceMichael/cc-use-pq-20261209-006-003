@@ -5,6 +5,37 @@ import { roster, type Fixture, type League, type Player, type Team } from './reg
 type MatchPhase = 'scheduled' | 'first' | 'interval' | 'second' | 'finished';
 type Pair<T> = [T,T];
 
+export type DeviceRole = 'primary' | 'backup';
+export type ReconciliationStatus = 'single-device' | 'reconciled' | 'review';
+
+export interface SourceRef {
+  device: string;
+  serial: number;
+  sequence: number;
+}
+
+export interface DeviceEvidence {
+  role: DeviceRole;
+  device: string;
+  serial: number;
+  fingerprint: string;
+  goals: number;
+}
+
+export interface CorrespondenceView {
+  record: string;
+  pairs: { primary: SourceRef; backup: SourceRef }[];
+}
+
+export interface Reconciliation {
+  status: ReconciliationStatus;
+  devices: DeviceEvidence[];
+  correspondence: CorrespondenceView | null;
+  primaryOnlyGoals: SourceRef[];
+  backupOnlyGoals: SourceRef[];
+  pending: string[];
+}
+
 interface Squad {
   team: Team;
   active: Set<number>;
@@ -31,6 +62,7 @@ export interface EventView {
   outgoing?: string;
   incoming?: string;
   awarded?: string;
+  provenance?: SourceRef[];
 }
 
 export interface MatchView {
@@ -44,6 +76,7 @@ export interface MatchView {
   score: Pair<number>;
   lineups: Pair<Lineup>;
   events: EventView[];
+  reconciliation: Reconciliation;
 }
 
 function squad(team: Team, starters: number[]): Squad {
@@ -186,6 +219,16 @@ export function play(league: League, fixture: Fixture, packet: DecodedMatch): Ma
   if (phase === 'scheduled') {
     throw new MatchError('rules','match bundle is missing its start event');
   }
+  const goals = events.filter(view => view.action.kind === 'goal').length;
+  const reconciliation: Reconciliation = {
+    status:'single-device',
+    devices:[{ role:'primary',device:packet.recorder,serial:packet.serial,
+      fingerprint:packet.fingerprint,goals }],
+    correspondence:null,
+    primaryOnlyGoals:[],
+    backupOnlyGoals:[],
+    pending:[],
+  };
   return { fixture:fixture.id,device:packet.recorder,serial:packet.serial,fingerprint:packet.fingerprint,
-    phase,lastSecond,halfScore,score,lineups:[lineup(squads[0]),lineup(squads[1])],events };
+    phase,lastSecond,halfScore,score,lineups:[lineup(squads[0]),lineup(squads[1])],events,reconciliation };
 }

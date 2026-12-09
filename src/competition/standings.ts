@@ -38,11 +38,15 @@ function update(row: Ranking, own: number, opposing: number, match: string): voi
   row.sources.push(match);
 }
 
+function isConfirmed(report: MatchView): boolean {
+  return report.phase === 'finished' && report.reconciliation.status !== 'review';
+}
+
 function results(league: League, matchReports: Map<string,MatchView>): FixtureResult[] {
   const complete: FixtureResult[] = [];
   for (const fixture of league.fixtures) {
     const report = matchReports.get(fixture.id);
-    if (report?.phase === 'finished') {
+    if (report && isConfirmed(report)) {
       complete.push({ fixture,report });
     }
   }
@@ -71,18 +75,20 @@ export function standings(league: League, matchReports: Map<string,MatchView>): 
 }
 
 export function groupCoverage(league: League, reports: Map<string,MatchView>) {
-  const groups = new Map<string,{ group:string; total:number; pending:string[]; ongoing:string[]; final:string[] }>();
+  const groups = new Map<string,{ group:string; total:number; pending:string[]; ongoing:string[]; review:string[]; final:string[] }>();
   const identifiers = new Map(league.teams.map(t=>[t.id,t.group]));
   for (const team of league.teams) {
     if (!groups.has(team.group)) {
-      groups.set(team.group,{group:team.group,total:0,pending:[],ongoing:[],final:[]});
+      groups.set(team.group,{group:team.group,total:0,pending:[],ongoing:[],review:[],final:[]});
     }
   }
   for (const fixture of league.fixtures) {
     const info = groups.get(identifiers.get(fixture.home)!)!;
     const view = reports.get(fixture.id);
     info.total += 1;
-    if (view?.phase === 'finished') {
+    if (view && view.reconciliation.status === 'review') {
+      info.review.push(fixture.id);
+    } else if (view?.phase === 'finished') {
       info.final.push(fixture.id);
     } else if (view) {
       info.ongoing.push(fixture.id);

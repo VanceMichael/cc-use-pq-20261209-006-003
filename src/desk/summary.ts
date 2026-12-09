@@ -30,7 +30,7 @@ export function discipline(report:LedgerReport,group?:string) {
   const recorded=new Map<string,CautionRecord>();
   const omitted:string[]=[];
   for (const match of report.matches) {
-    if (match.phase!=='finished') {
+    if (match.phase!=='finished' || match.reconciliation.status==='review') {
       if (match.lineups.some(side=>permitted.has(side.team))) {
         omitted.push(match.fixture);
       }
@@ -74,7 +74,8 @@ interface GoalDetail {
 
 function collectGoals(report:LedgerReport,league:League,team:string):GoalDetail[] {
   const fixtures=new Set(league.fixtures.filter(r=>r.home===team||r.away===team).map(r=>r.id));
-  return report.matches.filter(match=>fixtures.has(match.fixture) && match.phase==='finished')
+  return report.matches.filter(match=>fixtures.has(match.fixture) && match.phase==='finished' &&
+      match.reconciliation.status!=='review')
     .flatMap(match=>match.events.flatMap(view=>{
       const action=view.action;
       return action.kind==='goal' ? [{ fixture:match.fixture,score:view.score,second:action.second,
@@ -94,9 +95,11 @@ export function teamReview(report:LedgerReport,catalogue:unknown,teamValue:strin
   const fixtures=scheduled.map(f=>{
     const found=reported.get(f.id);
     const index=f.home===team?0:1;
+    const stage=found?.reconciliation.status==='review' ? 'review' : (found?.phase ?? 'scheduled');
+    const confirmed=found?.phase==='finished' && found.reconciliation.status!=='review';
     return { fixture:f.id,opponent:index===0?f.away:f.home,atHome:index===0,
-      result:found?.phase==='finished' ? [found.score[index],found.score[1-index]] : null,
-      stage:found?.phase ?? 'scheduled',evidence:found?.fingerprint ?? null };
+      result:confirmed ? [found.score[index],found.score[1-index]] : null,
+      stage,evidence:found?.fingerprint ?? null };
   });
   return { team,row,source:report.fingerprint,fixtures,goals:collectGoals(report,league,team) };
 }

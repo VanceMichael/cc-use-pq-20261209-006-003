@@ -1,19 +1,60 @@
-import { decodeMatch } from '../bundle/match.js';
+import { decodeMatch, type DecodedMatch } from '../bundle/match.js';
+import { decodeCorrespondence, isCorrespondence, type DecodedCorrespondence } from '../bundle/link.js';
 import { digest, MatchError } from '../bundle/wire.js';
-import { admission, parseLeague } from '../competition/register.js';
+import { admission, deviceRole, parseLeague } from '../competition/register.js';
 import { play, type MatchView } from '../competition/play.js';
 import { groupCoverage, standings } from '../competition/standings.js';
+import { reconcile } from './reconcile.js';
+
+interface FixtureFiles {
+  logs: Map<string, DecodedMatch>;
+  link: DecodedCorrespondence | null;
+  linkDuplicates: number;
+  copyDuplicates: number;
+}
 
 export function audit(catalogue: unknown, packets: Buffer[]) {
   const league = parseLeague(catalogue);
-  if (packets.length > league.fixtures.length * 2) {
-    throw new MatchError('capacity','too many match bundle files for schedule');
+  if (packets.length > league.fixtures.length * 3 + 128) {
+    throw new MatchError('capacity','too many evidence files for schedule');
   }
-  const reports = new Map<string,MatchView>();
+  const grouped = new Map<string, FixtureFiles>();
   const identifiers = new Map<string,string>();
   let duplicates = 0;
   let admittedEvents = 0;
+
+  const bucket = (fixtureId: string): FixtureFiles => {
+    let entry = grouped.get(fixtureId);
+    if (!entry) {
+      entry = { logs:new Map(),link:null,linkDuplicates:0,copyDuplicates:0 };
+      grouped.set(fixtureId,entry);
+    }
+    return entry;
+  };
+
   for (const bytes of packets) {
+    if (isCorrespondence(bytes)) {
+      const link = decodeCorrespondence(bytes);
+      const fixture = league.fixtures.find(f => f.id === link.match);
+      if (!fixture) {
+        throw new MatchError('rules',`correspondence references unscheduled fixture ${link.match}`);
+      }
+      if (fixture.recorder !== link.primary || fixture.backup !== link.backup) {
+        throw new MatchError('rules',`correspondence devices do not match the registration for ${fixture.id}`);
+      }
+      const entry = bucket(fixture.id);
+      if (entry.link) {
+        if (entry.link.fingerprint !== link.fingerprint) {
+          throw new MatchError('conflict',`fixture ${fixture.id} has two distinct correspondence records`);
+        }
+        entry.linkDuplicates += 1;
+        duplicates += 1;
+        continue;
+      }
+      entry.link = link;
+      continue;
+    }
+
     const decoded = decodeMatch(bytes);
     const fixture = admission(league,decoded);
     const identifier = decoded.recorder + ':' + decoded.serial;
@@ -23,19 +64,41 @@ export function audit(catalogue: unknown, packets: Buffer[]) {
         throw new MatchError('conflict',`device serial ${identifier} refers to different data`);
       }
       duplicates += 1;
+      bucket(fixture.id).copyDuplicates += 1;
       continue;
     }
-    if (reports.has(fixture.id)) {
+    identifiers.set(identifier,decoded.fingerprint);
+
+    const entry = bucket(fixture.id);
+    if (entry.logs.has(decoded.recorder) || entry.logs.size >= 2) {
       throw new MatchError('conflict',`fixture ${fixture.id} has multiple distinct match logs`);
     }
     admittedEvents += decoded.actions.length;
     if (admittedEvents > 30_000) {
       throw new MatchError('capacity','league review exceeds the supported event count');
     }
-    const evaluated = play(league,fixture,decoded);
-    reports.set(fixture.id,evaluated);
-    identifiers.set(identifier,decoded.fingerprint);
+    entry.logs.set(decoded.recorder,decoded);
   }
+
+  const reports = new Map<string,MatchView>();
+  for (const [fixtureId,entry] of grouped) {
+    const fixture = league.fixtures.find(f => f.id === fixtureId)!;
+    const logs = [...entry.logs.values()];
+    if (logs.length === 1) {
+      // Original single-device path stays exactly as before.
+      reports.set(fixtureId,play(league,fixture,logs[0]));
+      continue;
+    }
+    const primary = entry.logs.get(fixture.recorder);
+    const backup = entry.logs.get(fixture.backup ?? '');
+    if (!primary || !backup) {
+      throw new MatchError('conflict',
+        `fixture ${fixtureId} needs one primary and one registered backup device log`);
+    }
+    deviceRole(fixture,primary.recorder);
+    reports.set(fixtureId,reconcile(league,fixture,primary,backup,entry.link));
+  }
+
   const matches = [...reports.values()].sort((a,b)=>a.fixture.localeCompare(b.fixture));
   const fingerprint = digest(JSON.stringify([league,matches.map(m=>m.fingerprint)])).toString('hex');
   return { title:league.title,fingerprint,duplicates,matches,

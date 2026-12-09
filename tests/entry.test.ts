@@ -4,7 +4,8 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { first, league, packet, second, starting, third } from '../examples/sample.js';
+import { first, league, packet, second, starting, third,
+  backupDual, correspondenceDual, dualLeague, primaryDual } from '../examples/sample.js';
 import { decodeArchive, encodeArchive } from '../src/bundle/archive.js';
 import { boundedFile, saveResult } from '../src/desk/files.js';
 
@@ -156,4 +157,55 @@ test('file helpers bound reads and finish or clean a staged replacement',async t
   const verified=decodeArchive(await boundedFile(f.edit,archive.length));
   assert.equal(verified.packets.length,2);
   assert.equal(verified.fingerprint,archive.subarray(-32).toString('hex'));
+});
+
+test('dual-device match reconciles through the CLI into one confirmed score with provenance',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'pitch-dual-'));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const p=(name:string)=>join(folder,name);
+  await writeFile(p('schedule'),JSON.stringify(dualLeague));
+  await writeFile(p('primary'),packet(primaryDual));
+  await writeFile(p('backup'),packet(backupDual));
+  await writeFile(p('claim'),JSON.stringify(correspondenceDual));
+  const built=cli(['attest',p('claim'),p('link')]);
+  assert.equal(built.bytes,(await readFile(p('link'))).length);
+  cli(['archive',p('schedule'),p('archive'),p('primary'),p('backup'),p('link')]);
+  const review=cli(['reconcile',p('archive'),'creek-bay']);
+  assert.equal(review.status,'reconciled');
+  assert.equal(review.pointsConfirmed,true);
+  assert.deepEqual(review.score,[4,0]);
+  assert.equal(review.goals.length,4);
+  const board=cli(['group',p('archive'),'a']);
+  assert.deepEqual(board.coverage.review,[]);
+  assert.equal(board.rows.find((r:{team:string})=>r.team==='creek').points,3);
+  const inventory=cli(['inventory',p('archive')]);
+  assert.equal(inventory.packets.filter((row:{kind:string})=>row.kind==='correspondence').length,1);
+  // Re-sending identical bytes (both logs and the link) changes nothing.
+  cli(['archive',p('schedule'),p('archive2'),p('primary'),p('backup'),p('link'),p('link')]);
+  assert.deepEqual(cli(['reconcile',p('archive2'),'creek-bay']),review);
+});
+
+test('disputed dual-device match shows pending through the CLI and cannot update points',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'pitch-review-'));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const p=(name:string)=>join(folder,name);
+  await writeFile(p('schedule'),JSON.stringify(dualLeague));
+  await writeFile(p('primary'),packet(primaryDual));
+  await writeFile(p('backup'),packet(backupDual));
+  cli(['archive',p('schedule'),p('archive'),p('primary'),p('backup')]);
+  const review=cli(['reconcile',p('archive'),'creek-bay']);
+  assert.equal(review.status,'review');
+  assert.equal(review.pointsConfirmed,false);
+  assert.match(review.pending[0],/without correspondence evidence/);
+  const board=cli(['group',p('archive'),'a']);
+  assert.deepEqual(board.coverage.review,['creek-bay']);
+  assert.equal(board.rows.find((r:{team:string})=>r.team==='creek').points,0);
+  // A corrupted correspondence record is rejected and leaves the prior archive untouched.
+  await writeFile(p('claim'),JSON.stringify(correspondenceDual));
+  cli(['attest',p('claim'),p('link')]);
+  const broken=Buffer.from(await readFile(p('link')));
+  broken[broken.length-1]^=3;
+  await writeFile(p('broken'),broken);
+  assert.equal(cli(['archive',p('schedule'),p('archive'),p('primary'),p('backup'),p('broken')],1).reason,'invalid');
+  assert.equal(cli(['reconcile',p('archive'),'creek-bay']).status,'review');
 });

@@ -1,23 +1,26 @@
 import { decodeArchive, encodeArchive, MAX_ARCHIVE, MAX_PACKETS, MAX_SCHEDULE, readJson } from './bundle/archive.js';
 import { compileBundle } from './bundle/import.js';
+import { compileCorrespondence } from './bundle/link.js';
 import { decodeMatch, MAX_BUNDLE, MAX_EVENTS, MAX_SECOND } from './bundle/match.js';
 import { int, key, MatchError } from './bundle/wire.js';
 import { parseLeague } from './competition/register.js';
 import { boundedFile, saveResult } from './desk/files.js';
 import { audit, compareGroups, matchTimeline } from './desk/ledger.js';
-import { checkReport, groupEvidence, manifest } from './desk/provenance.js';
+import { checkReport, groupEvidence, manifest, reconciliationReview } from './desk/provenance.js';
 import { benchEvidence, discipline, leadWindows, teamReview } from './desk/summary.js';
 import { qualification } from './desk/qualification.js';
 import { scoreAt, technical } from './desk/technical.js';
 
 const commands = [
   'pack MATCH-JSON BUNDLE',
+  'attest CORRESPONDENCE-JSON LINK',
   'inspect BUNDLE',
   'archive SCHEDULE ARCHIVE [BUNDLE...]',
   'inventory ARCHIVE',
   'review ARCHIVE REPORT',
   'check ARCHIVE REPORT',
   'group ARCHIVE GROUP',
+  'reconcile ARCHIVE MATCH',
   'timeline ARCHIVE MATCH FIRST LAST',
   'score-at ARCHIVE MATCH SECOND',
   'players ARCHIVE MATCH',
@@ -72,6 +75,13 @@ async function prepare(command:string,args:string[]):Promise<boolean> {
     print({ path:args[1],bytes:bytes.length });
     return true;
   }
+  if (command==='attest' && args.length===2) {
+    const raw=readJson(await boundedFile(args[0],MAX_SCHEDULE),'correspondence record');
+    const bytes=compileCorrespondence(raw);
+    await saveResult(args[1],bytes);
+    print({ path:args[1],bytes:bytes.length });
+    return true;
+  }
   if (command==='inspect' && args.length===1) {
     print(decodeMatch(await boundedFile(args[0],MAX_BUNDLE)));
     return true;
@@ -116,6 +126,10 @@ async function review(command:string,args:string[]):Promise<boolean> {
 async function query(command:string,args:string[]):Promise<boolean> {
   if (command==='group' && args.length===2) {
     print(groupEvidence((await evaluate(args[0])).report,args[1]));
+    return true;
+  }
+  if (command==='reconcile' && args.length===2) {
+    print(reconciliationReview((await evaluate(args[0])).report,key(args[1],'match')));
     return true;
   }
   if (command==='timeline' && args.length===4) {

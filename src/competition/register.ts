@@ -20,6 +20,7 @@ export interface Fixture {
   home: string;
   away: string;
   recorder: string;
+  backup: string | null;
   half: number;
   maximum: number;
   substitutions: number;
@@ -101,7 +102,15 @@ function fixture(value: unknown, registry: Map<string,Team>): Fixture {
   if (l.length !== r.length) {
     throw new MatchError('rules','teams must start with equal numbers');
   }
-  return { id:key(f.id,'fixture ID'),home,away,half,maximum,recorder:key(f.recorder,'recorder ID'),
+  const recorder = key(f.recorder,'recorder ID');
+  let backup: string | null = null;
+  if (f.backup !== undefined && f.backup !== null) {
+    backup = key(f.backup,'backup recorder ID');
+    if (backup === recorder) {
+      throw new MatchError('rules','backup device must differ from the primary recorder');
+    }
+  }
+  return { id:key(f.id,'fixture ID'),home,away,half,maximum,recorder,backup,
     substitutions:int(f.substitutions,'available substitutions',0,12),selections:[l,r] };
 }
 
@@ -136,8 +145,18 @@ export function fixtureFor(league: League, id: string): Fixture {
 
 export function admission(league: League, packet: DecodedMatch): Fixture {
   const fixture = fixtureFor(league,packet.match);
-  if (fixture.recorder !== packet.recorder) {
+  if (fixture.recorder !== packet.recorder && fixture.backup !== packet.recorder) {
     throw new MatchError('rules',`device ${packet.recorder} cannot deliver ${packet.match}`);
   }
   return fixture;
+}
+
+export function deviceRole(fixture: Fixture, recorder: string): 'primary' | 'backup' {
+  if (fixture.recorder === recorder) {
+    return 'primary';
+  }
+  if (fixture.backup === recorder) {
+    return 'backup';
+  }
+  throw new MatchError('rules',`device ${recorder} cannot deliver ${fixture.id}`);
 }
